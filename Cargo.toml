@@ -1,0 +1,12 @@
+[package]
+name = "mesh-bridge"
+version = "0.1.0"
+edition = "2021"
+description = "Relay channel text messages between MeshCore and Meshtastic"
+
+[dependencies]
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
