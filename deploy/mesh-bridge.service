@@ -1,0 +1,39 @@
+# Installed by the mesh-bridge .deb (`just deb`).
+[Unit]
+Description=mesh-bridge: relay channel text between MeshCore and Meshtastic
+# Ordering only: both daemons are optional, reached over localhost TCP,
+# and the bridge reconnects on its own if either restarts.
+After=network.target openhop-repeater.service meshtasticd.service
+
+[Service]
+Type=simple
+User=mesh-bridge
+Group=mesh-bridge
+ExecStart=/usr/bin/mesh-bridge serve -c /etc/mesh-bridge/mesh-bridge.toml
+Restart=always
+RestartSec=5
+# A configuration error (exit 78) needs a human, not a restart loop.
+RestartPreventExitStatus=78
+Environment=RUST_LOG=info
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target
