@@ -19,3 +19,30 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 lto = true
 codegen-units = 1
 strip = true
+
+[package.metadata.deb]
+maintainer = "Dylan Pitts <pitts.dylan@gmail.com>"
+section = "net"
+priority = "optional"
+maintainer-scripts = "deploy/debian"
+depends = "adduser"
+# Each side is optional, and both daemons need setup (see README).
+suggests = "mesh-proxy, meshtasticd, openhop-repeater"
+extended-description = """\
+Connects to a MeshCore companion (e.g. an openhop-repeater companion \
+identity) and to meshtasticd's API, and relays text on configured channel \
+pairs in either direction, with loop, backlog and rate-limit protection."""
+assets = [
+    ["target/release/mesh-bridge", "usr/bin/", "755"],
+    ["mesh-bridge.toml.example", "etc/mesh-bridge/mesh-bridge.toml", "640"],
+    ["mesh-bridge.toml.example", "usr/share/doc/mesh-bridge/examples/mesh-bridge.toml", "644"],
+    ["README.md", "usr/share/doc/mesh-bridge/", "644"],
+]
+conf-files = ["/etc/mesh-bridge/mesh-bridge.toml"]
+
+[package.metadata.deb.systemd-units]
+unit-scripts = "deploy"
+unit-name = "mesh-bridge"
+enable = true
+start = true
+restart-after-upgrade = true
