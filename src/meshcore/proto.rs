@@ -20,6 +20,7 @@ mod cmd {
     pub const GET_DEVICE_TIME: u8 = 5;
     pub const SYNC_NEXT_MESSAGE: u8 = 10;
     pub const DEVICE_QUERY: u8 = 22;
+    pub const GET_CHANNEL: u8 = 31;
     pub const SET_CHANNEL: u8 = 32;
 }
 
@@ -35,6 +36,7 @@ mod resp {
     pub const DEVICE_INFO: u8 = 13;
     pub const CONTACT_MSG_RECV_V3: u8 = 16;
     pub const CHANNEL_MSG_RECV_V3: u8 = 17;
+    pub const CHANNEL_INFO: u8 = 18;
     pub const MSG_WAITING: u8 = 0x83;
 }
 
@@ -48,6 +50,13 @@ pub enum Command {
         idx: u8,
         name: String,
         secret: [u8; CHANNEL_SECRET_LEN],
+    },
+    /// Empty name and zero secret: how an unused slot looks.
+    ClearChannel {
+        idx: u8,
+    },
+    GetChannel {
+        idx: u8,
     },
     SendChannelText {
         idx: u8,
@@ -82,6 +91,12 @@ impl Command {
                 p.extend_from_slice(secret);
                 p
             }
+            Command::ClearChannel { idx } => {
+                let mut p = vec![cmd::SET_CHANNEL, *idx];
+                p.extend_from_slice(&[0; CHANNEL_NAME_LEN + CHANNEL_SECRET_LEN]);
+                p
+            }
+            Command::GetChannel { idx } => vec![cmd::GET_CHANNEL, *idx],
             Command::SendChannelText {
                 idx,
                 timestamp,
@@ -128,6 +143,11 @@ pub enum Frame {
         fw_ver: u8,
         max_channels: u8,
     },
+    ChannelInfo {
+        idx: u8,
+        name: String,
+        secret: [u8; CHANNEL_SECRET_LEN],
+    },
     ChannelMessage(ChannelMessage),
     /// A direct message; mesh-bridge never relays these.
     ContactMessage,
@@ -160,6 +180,21 @@ impl Frame {
                 let name = d.get(NAME_AT..).unwrap_or_default();
                 Frame::SelfInfo {
                     name: String::from_utf8_lossy(name).trim_end_matches('\0').into(),
+                }
+            }
+            resp::CHANNEL_INFO => {
+                ensure!(
+                    d.len() >= 1 + CHANNEL_NAME_LEN + CHANNEL_SECRET_LEN,
+                    "short CHANNEL_INFO"
+                );
+                let mut secret = [0u8; CHANNEL_SECRET_LEN];
+                secret.copy_from_slice(
+                    &d[1 + CHANNEL_NAME_LEN..1 + CHANNEL_NAME_LEN + CHANNEL_SECRET_LEN],
+                );
+                Frame::ChannelInfo {
+                    idx: d[0],
+                    name: text(&d[1..1 + CHANNEL_NAME_LEN]),
+                    secret,
                 }
             }
             resp::DEVICE_INFO => {
@@ -297,6 +332,27 @@ mod tests {
         assert_eq!(
             (m.channel_idx, m.snr_db, m.text.as_str()),
             (0, None, "Bob: x")
+        );
+    }
+
+    #[test]
+    fn channel_slots() {
+        let clear = Command::ClearChannel { idx: 4 }.encode().unwrap();
+        assert_eq!(clear.len(), 2 + 32 + 16);
+        assert!(clear[..2] == [32, 4] && clear[2..].iter().all(|&b| b == 0));
+        assert_eq!(Command::GetChannel { idx: 2 }.encode().unwrap(), [31, 2]);
+        let mut info = vec![18, 1];
+        let mut name = [0u8; 32];
+        name[..6].copy_from_slice(b"Bridge");
+        info.extend_from_slice(&name);
+        info.extend_from_slice(&[9; 16]);
+        assert_eq!(
+            Frame::decode(&info).unwrap(),
+            Frame::ChannelInfo {
+                idx: 1,
+                name: "Bridge".into(),
+                secret: [9; 16]
+            }
         );
     }
 
