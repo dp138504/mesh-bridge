@@ -25,6 +25,7 @@
 name = "bridge"
 meshcore_channel = "Bridge"
 meshcore_secret = "00000000000000000000000000000000"  # 32 hex characters
+# meshcore_secret_file = "/run/credentials/mesh-bridge.service/bridge"  # or read it from a file
 meshtastic_channel = "Bridge"   # add it with: meshtastic --ch-add Bridge
 direction = "both"              # both | mc_to_mt | mt_to_mc
 rate_burst = 5

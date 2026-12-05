@@ -93,6 +93,9 @@ pub struct BridgeConfig {
     pub meshcore_channel: String,
     /// 32 hex characters; may be omitted for the channel named "Public".
     pub meshcore_secret: Option<String>,
+    /// Read the 32-hex-character secret from this file instead (e.g. a
+    /// systemd credential or agenix secret), keeping it out of the config.
+    pub meshcore_secret_file: Option<std::path::PathBuf>,
     /// meshtasticd channel name, or "primary" for the primary channel.
     pub meshtastic_channel: String,
     #[serde(default = "both")]
@@ -123,9 +126,24 @@ fn default_per_minute() -> u32 {
 
 impl BridgeConfig {
     pub fn channel_spec(&self) -> Result<ChannelSpec> {
-        let secret = match &self.meshcore_secret {
+        let from_file = match &self.meshcore_secret_file {
+            Some(path) => Some(std::fs::read_to_string(path).with_context(|| {
+                format!(
+                    "bridge {:?}: reading meshcore_secret_file {}",
+                    self.name,
+                    path.display()
+                )
+            })?),
+            None => None,
+        };
+        ensure!(
+            self.meshcore_secret.is_none() || from_file.is_none(),
+            "bridge {:?}: set meshcore_secret or meshcore_secret_file, not both",
+            self.name
+        );
+        let secret = match self.meshcore_secret.as_ref().or(from_file.as_ref()) {
             Some(hex) => parse_secret(hex)
-                .with_context(|| format!("bridge {:?}: meshcore_secret", self.name))?,
+                .with_context(|| format!("bridge {:?}: meshcore secret", self.name))?,
             None if self.meshcore_channel.eq_ignore_ascii_case("public") => PUBLIC_SECRET,
             None => bail!(
                 "bridge {:?}: meshcore_secret is required for channel {:?}",
@@ -248,5 +266,28 @@ mod tests {
         let err = Config::parse(zero).unwrap_err();
         assert!(format!("{err:#}").contains("placeholder"));
         assert!(Config::parse("").is_err(), "needs an enabled bridge");
+    }
+
+    #[test]
+    fn reads_secret_from_file() {
+        let dir = std::env::temp_dir().join(format!("mesh-bridge-secret-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let secret = dir.join("secret");
+        std::fs::write(&secret, "000102030405060708090a0b0c0d0e0f\n").unwrap();
+        let cfg = format!(
+            "[[bridge]]\nname = \"f\"\nmeshcore_channel = \"F\"\nmeshcore_secret_file = \"{}\"\nmeshtastic_channel = \"F\"\n",
+            secret.display()
+        );
+        let c = Config::parse(&cfg).unwrap();
+        assert_eq!(c.enabled()[0].channel_spec().unwrap().secret[15], 15);
+
+        let both = cfg.replace(
+            "meshcore_secret_file",
+            "meshcore_secret = \"000102030405060708090a0b0c0d0e0f\"\nmeshcore_secret_file",
+        );
+        assert!(Config::parse(&both).is_err(), "not both");
+        let missing = cfg.replace("secret\"", "nope\"");
+        assert!(Config::parse(&missing).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
