@@ -1,0 +1,14 @@
+#!/bin/sh
+set -e
+
+if [ "$1" = "configure" ]; then
+    if ! getent passwd mesh-bridge >/dev/null; then
+        adduser --system --group --no-create-home --home /nonexistent mesh-bridge >/dev/null
+    fi
+    # The config holds channel secrets.
+    chown root:mesh-bridge /etc/mesh-bridge/mesh-bridge.toml
+    chmod 0640 /etc/mesh-bridge/mesh-bridge.toml
+fi
+
+# cargo-deb replaces the token below with the systemd enable/start fragments.
+#DEBHELPER#
