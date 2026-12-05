@@ -99,11 +99,11 @@ async fn main() -> Result<()> {
             let (_handle, mut events) = meshcore::client::spawn(args.mc_addr, channels.clone());
             while let Some(ev) = events.recv().await {
                 match ev {
-                    Event::ChannelMessage(m) => {
+                    Event::ChannelMessage { msg: m, backlog } => {
                         let ch = channels
                             .get(usize::from(m.channel_idx))
                             .map_or("?", |c| c.name.as_str());
-                        info!(channel = ch, snr = ?m.snr_db, hops = m.path_len, text = m.text, "message");
+                        info!(channel = ch, snr = ?m.snr_db, hops = m.path_len, backlog, text = m.text, "message");
                     }
                     other => info!(?other, "event"),
                 }

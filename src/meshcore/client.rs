@@ -35,7 +35,12 @@ pub enum Event {
     Disconnected {
         reason: String,
     },
-    ChannelMessage(ChannelMessage),
+    /// `backlog` marks messages queued before this connection (drained at
+    /// connect), which a relay should not repeat as if they were new.
+    ChannelMessage {
+        msg: ChannelMessage,
+        backlog: bool,
+    },
 }
 
 struct SendRequest {
@@ -196,8 +201,10 @@ impl Conn {
         if events.send(Event::Connected { name }).await.is_err() {
             return Ok(Stop::HandlesDropped);
         }
-        // Anything queued while we were away.
-        self.msg_waiting = true;
+        // Anything queued while we were away is backlog. A message arriving
+        // during this drain is flagged too: the wire can't tell them apart,
+        // and the window is only as long as the drain.
+        self.drain(events, true).await?;
 
         let mut keepalive = tokio::time::interval(KEEPALIVE);
         keepalive.tick().await;
@@ -208,7 +215,7 @@ impl Conn {
                 self.unsolicited(&p)?;
             }
             if self.msg_waiting {
-                self.drain(events).await?;
+                self.drain(events, false).await?;
                 continue;
             }
             tokio::select! {
@@ -253,13 +260,17 @@ impl Conn {
         }
     }
 
-    async fn drain(&mut self, events: &mpsc::Sender<Event>) -> Result<()> {
+    async fn drain(&mut self, events: &mpsc::Sender<Event>, backlog: bool) -> Result<()> {
         self.msg_waiting = false;
         loop {
             match self.request(&Command::SyncNextMessage).await? {
                 Frame::NoMoreMessages => return Ok(()),
                 Frame::ChannelMessage(m) => {
-                    if events.send(Event::ChannelMessage(m)).await.is_err() {
+                    if events
+                        .send(Event::ChannelMessage { msg: m, backlog })
+                        .await
+                        .is_err()
+                    {
                         return Ok(());
                     }
                 }
@@ -451,25 +462,27 @@ mod tests {
             state.lock().unwrap().channels,
             vec![(0, "Public".to_string()), (1, "Bridge".to_string())]
         );
-        let Event::ChannelMessage(m) = next(&mut ev).await else {
+        let Event::ChannelMessage { msg: m, backlog } = next(&mut ev).await else {
             panic!()
         };
         assert_eq!(
-            (m.channel_idx, m.text.as_str(), m.snr_db),
-            (1, "Early: queued before connect", Some(5.0))
+            (m.channel_idx, m.text.as_str(), m.snr_db, backlog),
+            (1, "Early: queued before connect", Some(5.0), true)
         );
 
-        push.send(Some("Alice: hi".into())).await.unwrap();
-        let Event::ChannelMessage(m) = next(&mut ev).await else {
-            panic!()
-        };
-        assert_eq!(m.text, "Alice: hi");
-
+        // Sends are served after the connect-time drain, so this also
+        // orders the live push below after the backlog.
         handle.send_channel_text(1, "Bob: hello").await.unwrap();
         assert_eq!(
             state.lock().unwrap().sent,
             vec![(1, "Bob: hello".to_string())]
         );
+
+        push.send(Some("Alice: hi".into())).await.unwrap();
+        let Event::ChannelMessage { msg: m, backlog } = next(&mut ev).await else {
+            panic!()
+        };
+        assert_eq!((m.text.as_str(), backlog), ("Alice: hi", false));
 
         push.send(None).await.unwrap();
         assert!(matches!(next(&mut ev).await, Event::Disconnected { .. }));
