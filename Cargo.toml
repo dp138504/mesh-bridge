@@ -6,6 +6,8 @@ description = "Relay channel text messages between MeshCore and Meshtastic"
 
 [dependencies]
 anyhow = "1.0.105"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "io-util", "time", "macros", "sync", "signal"] }
+tracing = "0.1.44"
 
 [profile.release]
 lto = true
