@@ -45,6 +45,8 @@ pub struct TextMessage {
     pub short_name: Option<String>,
     pub via_mqtt: bool,
     pub rx_snr: f32,
+    /// When meshtasticd received it; replayed backlog is old.
+    pub rx_time: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -287,6 +289,7 @@ impl Session {
             short_name: names.map(|n| n.1.clone()).filter(|s| !s.is_empty()),
             via_mqtt: p.via_mqtt,
             rx_snr: p.rx_snr,
+            rx_time: p.rx_time,
         })
     }
 }
