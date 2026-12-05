@@ -45,7 +45,7 @@ in
     configFile = lib.mkOption {
       type = lib.types.nullOr lib.types.path;
       default = null;
-      example = "/run/agenix/mesh-bridge.toml";
+      example = lib.literalExpression "config.sops.templates.\"mesh-bridge.toml\".path";
       description = ''
         Use this mesh-bridge.toml instead of `settings`. It is passed to the
         service as a systemd credential, so it can be a root-only file. Give
@@ -56,7 +56,7 @@ in
     credentials = lib.mkOption {
       type = lib.types.attrsOf lib.types.path;
       default = { };
-      example = lib.literalExpression ''{ bridge = config.age.secrets.mesh-bridge-secret.path; }'';
+      example = lib.literalExpression ''{ bridge = config.sops.secrets."mesh-bridge/bridge".path; }'';
       description = ''
         Files handed to the service with `LoadCredential=`. Each one is readable
         by the service as `/run/credentials/mesh-bridge.service/<name>`, for
