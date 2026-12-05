@@ -1,4 +1,5 @@
 mod meshcore;
+mod meshtastic;
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
