@@ -39,7 +39,7 @@ pub struct Heartbeat {
 pub struct FromRadio {
     #[prost(uint32, tag = "1")]
     pub id: u32,
-    #[prost(oneof = "from_radio::Payload", tags = "2, 3, 4, 7, 8, 10")]
+    #[prost(oneof = "from_radio::Payload", tags = "2, 3, 4, 5, 7, 8, 10")]
     pub payload: Option<from_radio::Payload>,
 }
 
@@ -52,6 +52,8 @@ pub mod from_radio {
         MyInfo(super::MyNodeInfo),
         #[prost(message, tag = "4")]
         NodeInfo(super::NodeInfo),
+        #[prost(message, tag = "5")]
+        Config(super::Config),
         #[prost(uint32, tag = "7")]
         ConfigCompleteId(u32),
         #[prost(bool, tag = "8")]
@@ -139,6 +141,27 @@ pub struct Channel {
     /// 0 disabled, 1 primary, 2 secondary.
     #[prost(int32, tag = "3")]
     pub role: i32,
+}
+
+/// Device config; only the LoRa section is decoded.
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct Config {
+    #[prost(oneof = "config::Payload", tags = "6")]
+    pub payload: Option<config::Payload>,
+}
+
+pub mod config {
+    #[derive(Clone, PartialEq, prost::Oneof)]
+    pub enum Payload {
+        #[prost(message, tag = "6")]
+        Lora(super::LoRaConfig),
+    }
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct LoRaConfig {
+    #[prost(uint32, tag = "8")]
+    pub hop_limit: u32,
 }
 
 pub const ROLE_DISABLED: i32 = 0;
@@ -262,9 +285,25 @@ mod tests {
     }
 
     #[test]
+    fn decodes_lora_hop_limit_and_skips_other_config() {
+        // config.lora {use_preset, region US, hop_limit 5}
+        assert_eq!(
+            payload("2a083206080138014005"),
+            from_radio::Payload::Config(Config {
+                payload: Some(config::Payload::Lora(LoRaConfig { hop_limit: 5 })),
+            })
+        );
+        // config.device {} decodes to a Config with no section we know.
+        assert_eq!(
+            payload("2a020a00"),
+            from_radio::Payload::Config(Config { payload: None })
+        );
+    }
+
+    #[test]
     fn skips_unknown_oneof_variants() {
-        // FromRadio{id: 9, config: {}} (field 5 is not in our subset).
-        let f = FromRadio::decode(unhex("08092a00").as_slice()).unwrap();
+        // FromRadio{id: 9, metadata: {}} (field 13 is not in our subset).
+        let f = FromRadio::decode(unhex("08096a00").as_slice()).unwrap();
         assert_eq!((f.id, f.payload), (9, None));
     }
 }

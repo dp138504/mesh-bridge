@@ -13,8 +13,8 @@ use tracing::{debug, info, warn};
 
 use super::frame;
 use super::proto::{
-    from_radio, mesh_packet, to_radio, Data, FromRadio, Heartbeat, MeshPacket, ToRadio, BROADCAST,
-    ROLE_DISABLED, ROLE_PRIMARY, TEXT_MESSAGE_APP,
+    config, from_radio, mesh_packet, to_radio, Config, Data, FromRadio, Heartbeat, MeshPacket,
+    ToRadio, BROADCAST, ROLE_DISABLED, ROLE_PRIMARY, TEXT_MESSAGE_APP,
 };
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -22,6 +22,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const CONFIG_TIMEOUT: Duration = Duration::from_secs(60);
 const HEARTBEAT: Duration = Duration::from_secs(60);
 const BACKOFF_MAX: Duration = Duration::from_secs(30);
+/// Used if the config dump has no LoRa hop limit (firmware default).
+const DEFAULT_HOP_LIMIT: u32 = 3;
 /// Largest text payload meshtasticd accepts in one packet.
 pub const MAX_TEXT: usize = 200;
 
@@ -135,6 +137,8 @@ struct Session {
     my_node: u32,
     names: HashMap<u32, (String, String)>,
     channels: Vec<ChannelInfo>,
+    /// From the LoRa config; meshtasticd does not fill in a zero hop limit.
+    hop_limit: Option<u32>,
 }
 
 async fn write(stream: &mut TcpStream, msg: &ToRadio) -> Result<()> {
@@ -187,7 +191,7 @@ impl Session {
                 }
                 r = requests.recv(), if self.configured => {
                     let Some(r) = r else { return Ok(()) };
-                    let result = write(&mut stream, &text_packet(r.channel, &r.text)).await;
+                    let result = write(&mut stream, &text_packet(r.channel, &r.text, self.hop_limit.unwrap_or(DEFAULT_HOP_LIMIT))).await;
                     let failed = result.is_err();
                     let _ = r.done.send(result);
                     if failed {
@@ -217,6 +221,9 @@ impl Session {
         };
         match msg.payload {
             Some(from_radio::Payload::MyInfo(m)) => self.my_node = m.my_node_num,
+            Some(from_radio::Payload::Config(Config {
+                payload: Some(config::Payload::Lora(l)),
+            })) if l.hop_limit > 0 => self.hop_limit = Some(l.hop_limit),
             Some(from_radio::Payload::NodeInfo(n)) => {
                 if let Some(u) = n.user {
                     self.names.insert(n.num, (u.long_name, u.short_name));
@@ -284,12 +291,13 @@ impl Session {
     }
 }
 
-fn text_packet(channel: u8, text: &str) -> ToRadio {
+fn text_packet(channel: u8, text: &str, hop_limit: u32) -> ToRadio {
     ToRadio {
         payload: Some(to_radio::Payload::Packet(MeshPacket {
             to: BROADCAST,
             channel: channel.into(),
             id: rand::rng().random_range(1..u32::MAX),
+            hop_limit,
             payload: Some(mesh_packet::Payload::Decoded(Data {
                 portnum: TEXT_MESSAGE_APP,
                 payload: text.as_bytes().to_vec(),
@@ -370,6 +378,9 @@ mod tests {
                                     chan(0, "", 1),
                                     chan(1, "Bridge", 2),
                                     chan(2, "", 0),
+                                    from(from_radio::Payload::Config(super::super::proto::Config {
+                                        payload: Some(config::Payload::Lora(super::super::proto::LoRaConfig { hop_limit: 5 })),
+                                    })),
                                     from(from_radio::Payload::ConfigCompleteId(id + 1)), // someone else's dump
                                     from(from_radio::Payload::ConfigCompleteId(id)),
                                 ]
