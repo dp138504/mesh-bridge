@@ -76,6 +76,9 @@ pub struct MeshPacket {
     pub payload: Option<mesh_packet::Payload>,
     #[prost(fixed32, tag = "6")]
     pub id: u32,
+    /// Unix time meshtasticd received it (set when it has a clock).
+    #[prost(fixed32, optional, tag = "7")]
+    pub rx_time: Option<u32>,
     #[prost(float, tag = "8")]
     pub rx_snr: f32,
     #[prost(uint32, tag = "9")]
@@ -282,6 +285,12 @@ mod tests {
         );
         // Re-encoding drops the key: it was skipped, not kept as unknown bytes.
         assert!(!c.encode_to_vec().windows(4).any(|w| w == [0, 1, 2, 3]));
+    }
+
+    #[test]
+    fn decodes_rx_time() {
+        let p = MeshPacket::decode(unhex("35010000003d40c33369").as_slice()).unwrap();
+        assert_eq!((p.id, p.rx_time), (1, Some(1_765_000_000)));
     }
 
     #[test]

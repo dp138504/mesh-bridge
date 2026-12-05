@@ -35,7 +35,12 @@ pub enum Event {
     Disconnected {
         reason: String,
     },
-    ChannelMessage(ChannelMessage),
+    /// `backlog` marks messages queued before this connection (drained at
+    /// connect), which a relay should not repeat as if they were new.
+    ChannelMessage {
+        msg: ChannelMessage,
+        backlog: bool,
+    },
 }
 
 struct SendRequest {
@@ -165,7 +170,7 @@ impl Conn {
             Frame::SelfInfo { name } => name,
             other => bail!("APP_START answered with {other:?}"),
         };
-        match self.request(&Command::DeviceQuery).await? {
+        let max_channels = match self.request(&Command::DeviceQuery).await? {
             Frame::DeviceInfo { max_channels, .. } => {
                 if channels.len() > usize::from(max_channels) {
                     bail!(
@@ -173,9 +178,10 @@ impl Conn {
                         channels.len()
                     );
                 }
+                max_channels
             }
             other => bail!("DEVICE_QUERY answered with {other:?}"),
-        }
+        };
         for (idx, ch) in channels.iter().enumerate() {
             let cmd = Command::SetChannel {
                 idx: idx as u8,
@@ -187,6 +193,23 @@ impl Conn {
                 other => bail!("setting channel {idx} ({}) failed: {other:?}", ch.name),
             }
         }
+        // We own every slot: clear leftovers so stale names can't shadow ours.
+        for idx in channels.len()..usize::from(max_channels) {
+            let idx = idx as u8;
+            match self.request(&Command::GetChannel { idx }).await? {
+                Frame::ChannelInfo { name, secret, .. }
+                    if !name.is_empty() || secret != [0; 16] =>
+                {
+                    info!(slot = idx, name, "clearing leftover channel slot");
+                    match self.request(&Command::ClearChannel { idx }).await? {
+                        Frame::Ok => {}
+                        other => bail!("clearing channel {idx} failed: {other:?}"),
+                    }
+                }
+                Frame::ChannelInfo { .. } | Frame::Err(_) => {}
+                other => bail!("GET_CHANNEL answered with {other:?}"),
+            }
+        }
         self.connected = true;
         info!(
             name,
@@ -196,8 +219,10 @@ impl Conn {
         if events.send(Event::Connected { name }).await.is_err() {
             return Ok(Stop::HandlesDropped);
         }
-        // Anything queued while we were away.
-        self.msg_waiting = true;
+        // Anything queued while we were away is backlog. A message arriving
+        // during this drain is flagged too: the wire can't tell them apart,
+        // and the window is only as long as the drain.
+        self.drain(events, true).await?;
 
         let mut keepalive = tokio::time::interval(KEEPALIVE);
         keepalive.tick().await;
@@ -208,7 +233,7 @@ impl Conn {
                 self.unsolicited(&p)?;
             }
             if self.msg_waiting {
-                self.drain(events).await?;
+                self.drain(events, false).await?;
                 continue;
             }
             tokio::select! {
@@ -253,13 +278,17 @@ impl Conn {
         }
     }
 
-    async fn drain(&mut self, events: &mpsc::Sender<Event>) -> Result<()> {
+    async fn drain(&mut self, events: &mpsc::Sender<Event>, backlog: bool) -> Result<()> {
         self.msg_waiting = false;
         loop {
             match self.request(&Command::SyncNextMessage).await? {
                 Frame::NoMoreMessages => return Ok(()),
                 Frame::ChannelMessage(m) => {
-                    if events.send(Event::ChannelMessage(m)).await.is_err() {
+                    if events
+                        .send(Event::ChannelMessage { msg: m, backlog })
+                        .await
+                        .is_err()
+                    {
                         return Ok(());
                     }
                 }
@@ -327,6 +356,7 @@ mod tests {
     struct Fake {
         channels: Vec<(u8, String)>,
         sent: Vec<(u8, String)>,
+        cleared: Vec<u8>,
         queue: Vec<Vec<u8>>,
         connections: usize,
     }
@@ -382,6 +412,7 @@ mod tests {
                                         22 => reply(&[13, 9, 175, 40]),
                                         32 => {
                                             let name = String::from_utf8_lossy(&p[2..34]).trim_end_matches('\0').to_string();
+                                            if name.is_empty() { st.cleared.push(p[1]); }
                                             st.channels.push((p[1], name));
                                             reply(&[0])
                                         }
@@ -394,6 +425,14 @@ mod tests {
                                             false => reply(&st.queue.remove(0)),
                                         },
                                         5 => reply(&[9, 1, 2, 3, 4]),
+                                        31 => {
+                                            let mut f = vec![18, p[1]];
+                                            let mut name = [0u8; 32];
+                                            if p[1] == 3 { name[..5].copy_from_slice(b"Stale"); }
+                                            f.extend_from_slice(&name);
+                                            f.extend_from_slice(&[0; 16]);
+                                            reply(&f)
+                                        }
                                         _ => reply(&[1, 1]),
                                     }
                                 };
@@ -448,34 +487,43 @@ mod tests {
 
         assert_eq!(next(&mut ev).await, Event::Connected { name: "MT".into() });
         assert_eq!(
+            state.lock().unwrap().cleared,
+            vec![3],
+            "only the stale slot is cleared"
+        );
+        state.lock().unwrap().channels.retain(|c| !c.1.is_empty());
+        assert_eq!(
             state.lock().unwrap().channels,
             vec![(0, "Public".to_string()), (1, "Bridge".to_string())]
         );
-        let Event::ChannelMessage(m) = next(&mut ev).await else {
+        let Event::ChannelMessage { msg: m, backlog } = next(&mut ev).await else {
             panic!()
         };
         assert_eq!(
-            (m.channel_idx, m.text.as_str(), m.snr_db),
-            (1, "Early: queued before connect", Some(5.0))
+            (m.channel_idx, m.text.as_str(), m.snr_db, backlog),
+            (1, "Early: queued before connect", Some(5.0), true)
         );
 
-        push.send(Some("Alice: hi".into())).await.unwrap();
-        let Event::ChannelMessage(m) = next(&mut ev).await else {
-            panic!()
-        };
-        assert_eq!(m.text, "Alice: hi");
-
+        // Sends are served after the connect-time drain, so this also
+        // orders the live push below after the backlog.
         handle.send_channel_text(1, "Bob: hello").await.unwrap();
         assert_eq!(
             state.lock().unwrap().sent,
             vec![(1, "Bob: hello".to_string())]
         );
 
+        push.send(Some("Alice: hi".into())).await.unwrap();
+        let Event::ChannelMessage { msg: m, backlog } = next(&mut ev).await else {
+            panic!()
+        };
+        assert_eq!((m.text.as_str(), backlog), ("Alice: hi", false));
+
         push.send(None).await.unwrap();
         assert!(matches!(next(&mut ev).await, Event::Disconnected { .. }));
         assert!(handle.send_channel_text(1, "while down").await.is_err());
         assert_eq!(next(&mut ev).await, Event::Connected { name: "MT".into() });
         assert_eq!(state.lock().unwrap().connections, 2);
+        state.lock().unwrap().channels.retain(|c| !c.1.is_empty());
         assert_eq!(
             state.lock().unwrap().channels.len(),
             4,

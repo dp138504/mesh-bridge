@@ -1,5 +1,8 @@
+mod bridge;
+mod config;
 mod meshcore;
 mod meshtastic;
+mod serve;
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
@@ -27,6 +30,11 @@ struct McArgs {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// Relay between MeshCore and Meshtastic as configured.
+    Serve {
+        #[arg(short, long, default_value = "/etc/mesh-bridge/mesh-bridge.toml")]
+        config: std::path::PathBuf,
+    },
     /// Connect to the MeshCore companion and print channel messages.
     McListen(McArgs),
     /// Send one channel message through the MeshCore companion.
@@ -94,16 +102,17 @@ async fn main() -> Result<()> {
         )
         .init();
     match Cli::parse().cmd {
+        Cmd::Serve { config } => serve::run(config::Config::load(&config)?).await?,
         Cmd::McListen(args) => {
             let channels = specs(&args)?;
             let (_handle, mut events) = meshcore::client::spawn(args.mc_addr, channels.clone());
             while let Some(ev) = events.recv().await {
                 match ev {
-                    Event::ChannelMessage(m) => {
+                    Event::ChannelMessage { msg: m, backlog } => {
                         let ch = channels
                             .get(usize::from(m.channel_idx))
                             .map_or("?", |c| c.name.as_str());
-                        info!(channel = ch, snr = ?m.snr_db, hops = m.path_len, text = m.text, "message");
+                        info!(channel = ch, snr = ?m.snr_db, hops = m.path_len, backlog, text = m.text, "message");
                     }
                     other => info!(?other, "event"),
                 }
