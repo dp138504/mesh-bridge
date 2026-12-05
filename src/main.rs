@@ -11,6 +11,9 @@ use tracing::info;
 use meshcore::client::{ChannelSpec, Event};
 use meshcore::proto::{parse_secret, PUBLIC_SECRET};
 
+/// sysexits.h EX_CONFIG.
+const EX_CONFIG: i32 = 78;
+
 #[derive(Parser)]
 #[command(version, about = "Relay channel text between MeshCore and Meshtastic")]
 struct Cli {
@@ -102,7 +105,17 @@ async fn main() -> Result<()> {
         )
         .init();
     match Cli::parse().cmd {
-        Cmd::Serve { config } => serve::run(config::Config::load(&config)?).await?,
+        Cmd::Serve { config } => {
+            let cfg = match config::Config::load(&config) {
+                Ok(c) => c,
+                Err(e) => {
+                    // EX_CONFIG: the systemd unit does not restart on this.
+                    eprintln!("mesh-bridge: invalid configuration: {e:#}");
+                    std::process::exit(EX_CONFIG);
+                }
+            };
+            serve::run(cfg).await?
+        }
         Cmd::McListen(args) => {
             let channels = specs(&args)?;
             let (_handle, mut events) = meshcore::client::spawn(args.mc_addr, channels.clone());
