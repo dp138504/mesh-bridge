@@ -89,6 +89,62 @@ it sets them on every connect and clears any others.
 Set `enabled = true` on the `public` bridge. The MeshCore Public key is built
 in, and `meshtastic_channel = "primary"` means the Meshtastic primary channel.
 
+## NixOS
+
+The flake provides `packages.{x86_64,aarch64}-linux.default`,
+`overlays.default` and `nixosModules.default`. Keep the channel secret out
+of the Nix store: pass its file as a systemd credential and point
+`meshcore_secret_file` at it. Example with [sops-nix](https://github.com/Mic92/sops-nix)
+(the secret holds the 32 hex characters; a trailing newline is fine):
+
+```nix
+{
+  inputs.mesh-bridge.url = "git+file:///path/to/mesh-bridge";  # or a git remote
+  inputs.mesh-bridge.inputs.nixpkgs.follows = "nixpkgs";
+
+  outputs = { nixpkgs, sops-nix, mesh-bridge, ... }: {
+    nixosConfigurations.meshpi = nixpkgs.lib.nixosSystem {
+      system = "aarch64-linux";
+      modules = [
+        sops-nix.nixosModules.sops
+        mesh-bridge.nixosModules.default
+        ({ config, ... }: {
+          # Stays root-only (the sops-nix default); systemd reads it as root
+          # and gives the service a private copy.
+          sops.secrets."mesh-bridge/bridge".restartUnits = [ "mesh-bridge.service" ];
+
+          services.mesh-bridge = {
+            enable = true;
+            credentials.bridge = config.sops.secrets."mesh-bridge/bridge".path;
+            settings.bridge = [{
+              name = "bridge";
+              meshcore_channel = "Bridge";
+              meshcore_secret_file = "/run/credentials/mesh-bridge.service/bridge";
+              meshtastic_channel = "Bridge";
+            }];
+          };
+        })
+      ];
+    };
+  };
+}
+```
+
+Don't point `meshcore_secret_file` straight at `/run/secrets/...`: the
+service's dynamic user can't read root-only files, so it would stop with a
+config error. Go through `credentials`. To keep the whole TOML in sops
+instead, use `configFile = config.sops.templates."mesh-bridge.toml".path;`.
+
+The service runs as a systemd `DynamicUser`, gets its config through
+`LoadCredential=` (so `configFile` can also be a root-only path), is hardened
+like the .deb unit, and stops on configuration errors (exit 78) instead of
+restarting. The module warns if `settings` contains an inline
+`meshcore_secret`. `mesh-bridge check -c <file>` validates a config,
+including secret files.
+
+`nix flake check` builds the package with its tests and checks the
+module-generated unit and config.
+
 ## Operating notes
 
 - **One API client at a time:** meshtasticd serves one client at a time. The
