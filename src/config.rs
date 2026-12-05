@@ -133,6 +133,11 @@ impl BridgeConfig {
                 self.meshcore_channel
             ),
         };
+        ensure!(
+            secret != [0; 16],
+            "bridge {:?}: meshcore_secret is still the all-zero placeholder; generate one with `openssl rand -hex 16`",
+            self.name
+        );
         Ok(ChannelSpec {
             name: self.meshcore_channel.clone(),
             secret,
@@ -199,8 +204,14 @@ mod tests {
     const EXAMPLE: &str = include_str!("../mesh-bridge.toml.example");
 
     #[test]
-    fn example_parses() {
-        let c = Config::parse(EXAMPLE).unwrap();
+    fn example_needs_a_real_secret_then_parses() {
+        let err = Config::parse(EXAMPLE).unwrap_err();
+        assert!(format!("{err:#}").contains("placeholder"));
+        let filled = EXAMPLE.replace(
+            "00000000000000000000000000000000",
+            "000102030405060708090a0b0c0d0e0f",
+        );
+        let c = Config::parse(&filled).unwrap();
         assert_eq!(c.meshcore.addr, "127.0.0.1:5000");
         assert_eq!(c.meshtastic.addr, "127.0.0.1:4403");
         assert_eq!(c.max_age_secs, 120);
@@ -233,6 +244,9 @@ mod tests {
         assert!(with(no_secret).is_err());
         assert!(with("direction = \"sideways\"").is_err());
         assert!(with("rate_burst = 0").is_err());
+        let zero = "[[bridge]]\nname = \"z\"\nmeshcore_channel = \"Z\"\nmeshcore_secret = \"00000000000000000000000000000000\"\nmeshtastic_channel = \"Z\"\n";
+        let err = Config::parse(zero).unwrap_err();
+        assert!(format!("{err:#}").contains("placeholder"));
         assert!(Config::parse("").is_err(), "needs an enabled bridge");
     }
 }
