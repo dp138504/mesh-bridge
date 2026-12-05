@@ -1,0 +1,44 @@
+# mesh-bridge configuration
+#
+# Relays channel text between a MeshCore companion (openhop-repeater's
+# `identities.companions`) and meshtasticd's API. This file holds channel
+# secrets: keep it readable only by root and the mesh-bridge user.
+
+# Drop Meshtastic messages older than this many seconds. meshtasticd replays
+# its message queue to every new API client.
+# max_age_secs = 120
+
+[meshcore]
+# openhop companion identity (bind it to 127.0.0.1, tcp_timeout: 0).
+# addr = "127.0.0.1:5000"
+
+[meshtastic]
+# meshtasticd API. It serves one client at a time: the meshtastic CLI
+# briefly disconnects the bridge, which reconnects by itself.
+# addr = "127.0.0.1:4403"
+
+# One [[bridge]] per channel pair. Enabled bridges get MeshCore companion
+# channel slots 0, 1, ... in this order.
+
+# A private channel that exists on both meshes.
+[[bridge]]
+name = "bridge"
+meshcore_channel = "Bridge"
+meshcore_secret = "00000000000000000000000000000000"  # 32 hex characters
+meshtastic_channel = "Bridge"   # add it with: meshtastic --ch-add Bridge
+direction = "both"              # both | mc_to_mt | mt_to_mc
+rate_burst = 5
+rate_per_minute = 10
+
+# The public channels. Off by default: every bridged message costs airtime
+# on both meshes, and many local communities don't want bridged traffic on
+# their public channel. Ask before turning this on.
+[[bridge]]
+name = "public"
+enabled = false
+meshcore_channel = "Public"     # the well-known MeshCore Public key is built in
+meshtastic_channel = "primary"
+direction = "both"
+bridge_mqtt = false             # never relay MQTT-sourced Meshtastic traffic
+rate_burst = 3
+rate_per_minute = 4
