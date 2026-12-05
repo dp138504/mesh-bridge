@@ -89,6 +89,51 @@ it sets them on every connect and clears any others.
 Set `enabled = true` on the `public` bridge. The MeshCore Public key is built
 in, and `meshtastic_channel = "primary"` means the Meshtastic primary channel.
 
+## NixOS
+
+The flake provides `packages.{x86_64,aarch64}-linux.default`,
+`overlays.default` and `nixosModules.default`. Keep the channel secret out
+of the Nix store: pass it as a systemd credential and point
+`meshcore_secret_file` at it.
+
+```nix
+{
+  inputs.mesh-bridge.url = "git+file:///path/to/mesh-bridge";  # or a git remote
+
+  outputs = { nixpkgs, mesh-bridge, ... }: {
+    nixosConfigurations.meshpi = nixpkgs.lib.nixosSystem {
+      system = "aarch64-linux";
+      modules = [
+        mesh-bridge.nixosModules.default
+        ({ config, ... }: {
+          services.mesh-bridge = {
+            enable = true;
+            # Root-only source file, e.g. from agenix or sops-nix.
+            credentials.bridge = config.age.secrets.mesh-bridge-secret.path;
+            settings.bridge = [{
+              name = "bridge";
+              meshcore_channel = "Bridge";
+              meshcore_secret_file = "/run/credentials/mesh-bridge.service/bridge";
+              meshtastic_channel = "Bridge";
+            }];
+          };
+        })
+      ];
+    };
+  };
+}
+```
+
+The service runs as a systemd `DynamicUser`, gets its config through
+`LoadCredential=` (so `configFile` can also be a root-only path), is hardened
+like the .deb unit, and stops on configuration errors (exit 78) instead of
+restarting. The module warns if `settings` contains an inline
+`meshcore_secret`. `mesh-bridge check -c <file>` validates a config,
+including secret files.
+
+`nix flake check` builds the package with its tests and checks the
+module-generated unit and config.
+
 ## Operating notes
 
 - **One API client at a time:** meshtasticd serves one client at a time. The
