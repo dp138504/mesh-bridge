@@ -5,6 +5,7 @@ edition = "2021"
 description = "Relay channel text messages between MeshCore and Meshtastic"
 
 [dependencies]
+anyhow = "1.0.105"
 
 [profile.release]
 lto = true
