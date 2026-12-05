@@ -38,6 +38,11 @@ enum Cmd {
         #[arg(short, long, default_value = "/etc/mesh-bridge/mesh-bridge.toml")]
         config: std::path::PathBuf,
     },
+    /// Validate the config file (including secret files) and exit.
+    Check {
+        #[arg(short, long, default_value = "/etc/mesh-bridge/mesh-bridge.toml")]
+        config: std::path::PathBuf,
+    },
     /// Connect to the MeshCore companion and print channel messages.
     McListen(McArgs),
     /// Send one channel message through the MeshCore companion.
@@ -115,6 +120,21 @@ async fn main() -> Result<()> {
                 }
             };
             serve::run(cfg).await?
+        }
+        Cmd::Check { config } => {
+            let cfg = config::Config::load(&config)?;
+            let on = cfg.enabled();
+            println!(
+                "config OK: {} enabled bridge(s): {}",
+                on.len(),
+                on.iter()
+                    .map(|b| format!(
+                        "{} ({} <-> {})",
+                        b.name, b.meshcore_channel, b.meshtastic_channel
+                    ))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
         }
         Cmd::McListen(args) => {
             let channels = specs(&args)?;
