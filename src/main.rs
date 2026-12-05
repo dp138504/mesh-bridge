@@ -38,6 +38,34 @@ enum Cmd {
         to: String,
         text: String,
     },
+    /// Connect to meshtasticd and print text messages.
+    MtListen {
+        /// meshtasticd API address.
+        #[arg(long, default_value = "127.0.0.1:4403")]
+        mt_addr: String,
+    },
+    /// Send one text message through meshtasticd.
+    MtSend {
+        #[arg(long, default_value = "127.0.0.1:4403")]
+        mt_addr: String,
+        /// Channel name, index, or `primary`.
+        #[arg(long)]
+        to: String,
+        text: String,
+    },
+}
+
+/// Find a meshtasticd channel by name, index or `primary`.
+fn find_mt_channel(channels: &[meshtastic::client::ChannelInfo], want: &str) -> Option<u8> {
+    if want.eq_ignore_ascii_case("primary") {
+        return channels.iter().find(|c| c.primary).map(|c| c.index);
+    }
+    if let Some(c) = channels.iter().find(|c| c.name == want) {
+        return Some(c.index);
+    }
+    want.parse::<u8>()
+        .ok()
+        .filter(|i| channels.iter().any(|c| c.index == *i))
 }
 
 fn parse_channel(s: &str) -> Result<ChannelSpec> {
@@ -101,6 +129,51 @@ async fn main() -> Result<()> {
             handle.send_channel_text(idx as u8, &text).await?;
             info!(channel = to, "sent");
         }
+        Cmd::MtListen { mt_addr } => {
+            let (_handle, mut events) = meshtastic::client::spawn(mt_addr);
+            while let Some(ev) = events.recv().await {
+                match ev {
+                    meshtastic::client::Event::Text(t) => info!(
+                        from = format!("!{:08x}", t.from),
+                        name = ?t.long_name,
+                        channel = t.channel,
+                        dm = t.to != meshtastic::proto::BROADCAST,
+                        mqtt = t.via_mqtt,
+                        snr = t.rx_snr,
+                        text = t.text,
+                        "text"
+                    ),
+                    other => info!(?other, "event"),
+                }
+            }
+        }
+        Cmd::MtSend { mt_addr, to, text } => {
+            let (handle, mut events) = meshtastic::client::spawn(mt_addr);
+            let idx = loop {
+                match events.recv().await {
+                    Some(meshtastic::client::Event::Connected { channels, .. }) => {
+                        break find_mt_channel(&channels, &to).with_context(|| {
+                            format!(
+                                "no channel {to:?}; have {:?}",
+                                channels
+                                    .iter()
+                                    .map(|c| (c.index, &c.name))
+                                    .collect::<Vec<_>>()
+                            )
+                        })?;
+                    }
+                    Some(meshtastic::client::Event::Disconnected { reason }) => {
+                        bail!("could not connect: {reason}")
+                    }
+                    Some(_) => {}
+                    None => bail!("client stopped"),
+                }
+            };
+            handle.send_text(idx, &text).await?;
+            // Give the write a moment to leave before the process exits.
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            info!(channel = idx, "sent");
+        }
     }
     Ok(())
 }
@@ -115,5 +188,27 @@ mod tests {
         let b = parse_channel("Bridge=000102030405060708090a0b0c0d0e0f").unwrap();
         assert_eq!((b.name.as_str(), b.secret[15]), ("Bridge", 15));
         assert!(parse_channel("Bridge").is_err());
+    }
+
+    #[test]
+    fn finds_meshtastic_channels() {
+        use meshtastic::client::ChannelInfo;
+        let chans = vec![
+            ChannelInfo {
+                index: 0,
+                name: String::new(),
+                primary: true,
+            },
+            ChannelInfo {
+                index: 3,
+                name: "Bridge".into(),
+                primary: false,
+            },
+        ];
+        assert_eq!(find_mt_channel(&chans, "primary"), Some(0));
+        assert_eq!(find_mt_channel(&chans, "Bridge"), Some(3));
+        assert_eq!(find_mt_channel(&chans, "3"), Some(3));
+        assert_eq!(find_mt_channel(&chans, "2"), None);
+        assert_eq!(find_mt_channel(&chans, "bridge"), None);
     }
 }
