@@ -39,6 +39,16 @@ bridged traffic on their public channel.
 
 ## Install
 
+Each [release](https://github.com/dp138504/mesh-bridge/releases) has `.deb`
+packages and static binaries for arm64 and amd64, plus `SHA256SUMS`:
+
+```sh
+curl -LO https://github.com/dp138504/mesh-bridge/releases/download/vX.Y.Z/mesh-bridge_X.Y.Z-1_arm64.deb
+sudo apt install ./mesh-bridge_X.Y.Z-1_arm64.deb
+```
+
+Or build and install from source:
+
 ```sh
 nix develop
 just deb                                  # target/debian/mesh-bridge_<ver>_arm64.deb
@@ -99,7 +109,7 @@ of the Nix store: pass its file as a systemd credential and point
 
 ```nix
 {
-  inputs.mesh-bridge.url = "git+file:///path/to/mesh-bridge";  # or a git remote
+  inputs.mesh-bridge.url = "github:dp138504/mesh-bridge";
   inputs.mesh-bridge.inputs.nixpkgs.follows = "nixpkgs";
 
   outputs = { nixpkgs, sops-nix, mesh-bridge, ... }: {
@@ -154,3 +164,15 @@ module-generated unit and config.
 - **Testing:** `mesh-bridge mc-listen|mc-send` and `mt-listen|mt-send` test
   each side on its own. Stop the service first, because each side takes one
   client.
+
+## Releasing
+
+CI (`.github/workflows/ci.yml`) runs `nix flake check`, fmt, clippy and
+`just dist` on every push and pull request. To release:
+
+1. Bump `version` in `Cargo.toml` (and `Cargo.lock` with `cargo check`), then merge.
+2. `git tag vX.Y.Z && git push origin vX.Y.Z`
+
+The release workflow checks the tag matches `Cargo.toml`, runs the checks,
+builds the `.deb`s and tarballs with `just dist`, and publishes the GitHub
+Release with generated notes.
